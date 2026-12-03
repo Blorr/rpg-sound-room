@@ -433,6 +433,19 @@
     font-weight: 700;
   }
 
+  /* ── YOUTUBE BLOCK WARNING BANNER ─────────────────────── */
+  .yt-warning {
+    margin: 0.5rem 0;
+    padding: 0.6rem 0.8rem;
+    font-size: 0.95rem;
+    border: 2px solid var(--crimson);
+    border-radius: 9px;
+    color: #ffd9cf;
+    background: linear-gradient(180deg,#8b3828,#5c2418);
+    box-shadow: inset 0 3px 8px rgba(66,42,20,.35);
+  }
+  .yt-warning a { color: var(--gold-bright); margin-left: 0.4rem; }
+
   #audioUnlock {
     position: fixed;
     top: 0;
@@ -526,6 +539,10 @@
     <div class="channel-card chA">
       <h3 class="channel-title">🌊 CHANNEL A [AMBIENCE]</h3>
       <div class="status-bar">ACTIVE: <span id="nowTitleA" class="now-playing">NONE</span></div>
+      <div class="yt-warning hidden" id="ytWarnA">
+        ⚠️ <span id="ytWarnMsgA"></span>
+        <a id="ytWarnLinkA" target="_blank" rel="noopener">Open on YouTube ↗</a>
+      </div>
       <div class="row">
         <label>CROSSFADE:</label>
         <input type="number" min="0" max="10" value="3" id="crossfadeA" style="width:60px;padding:8px;">s
@@ -556,6 +573,10 @@
     <div class="channel-card chB">
       <h3 class="channel-title">🎵 CHANNEL B [MUSIC]</h3>
       <div class="status-bar">ACTIVE: <span id="nowTitleB" class="now-playing">NONE</span></div>
+      <div class="yt-warning hidden" id="ytWarnB">
+        ⚠️ <span id="ytWarnMsgB"></span>
+        <a id="ytWarnLinkB" target="_blank" rel="noopener">Open on YouTube ↗</a>
+      </div>
       <div class="row">
         <label>CROSSFADE:</label>
         <input type="number" min="0" max="10" value="3" id="crossfadeB" style="width:60px;padding:8px;">s
@@ -590,7 +611,7 @@
 <div id="ytA" style="width:1px;height:1px;overflow:hidden"></div>
 <div id="ytB" style="width:1px;height:1px;overflow:hidden"></div>
 
-<div class="system-status">SYSTEM VERSION 1.1 // AUDIO DISTRIBUTION NODE</div>
+<div class="system-status">SYSTEM VERSION 1.2 // AUDIO DISTRIBUTION NODE</div>
 
 <script src="/socket.io/socket.io.js"></script>
 <script>
@@ -616,6 +637,59 @@ let transitionGen = { A: 0, B: 0 };
 let fadeTimers = { A: [], B: [] };
 let pendingRejoin = false;
 let pendingRoom = null;
+let playbackWatchdogs = { A: null, B: null };
+
+// ── YOUTUBE BLOCK DETECTION ─────────────────────────────
+// YouTube's bot-check ("Sign in to confirm you're not a bot") and embed
+// blocks surface as: onError (codes 101/150/100...) OR a player that was
+// told to play but never reaches state 1 and never buffers any data.
+// Both paths now raise a visible banner instead of silent death.
+
+function armPlaybackWatchdog(channel, videoId) {
+  clearTimeout(playbackWatchdogs[channel]);
+  playbackWatchdogs[channel] = setTimeout(() => {
+    const p = ytPlayers[channel];
+    if (!p?.getPlayerState) return;
+    const state = p.getPlayerState();                    // 1 = playing
+    const loaded = p.getVideoLoadedFraction?.() ?? 0;
+    // Commanded to play, but never started and never buffered anything
+    if (state !== 1 && loaded === 0) {
+      showChannelWarning(channel, videoId, null);
+    }
+  }, 5000);
+}
+
+function disarmPlaybackWatchdog(channel) {
+  clearTimeout(playbackWatchdogs[channel]);
+  playbackWatchdogs[channel] = null;
+}
+
+function hideChannelWarning(channel) {
+  const el = document.getElementById("ytWarn" + channel);
+  if (el) el.classList.add("hidden");
+}
+
+function handleYtError(channel, errorCode, videoId) {
+  const reasons = {
+    2:   "Invalid video ID",
+    5:   "HTML5 player error",
+    100: "Video removed or private",
+    101: "Owner disabled embedding",
+    150: "Owner disabled embedding"
+  };
+  showChannelWarning(channel, videoId, reasons[errorCode] || ("Player error " + errorCode));
+}
+
+function showChannelWarning(channel, videoId, reason) {
+  const el = document.getElementById("ytWarn" + channel);
+  if (!el) return;
+  el.classList.remove("hidden");
+  document.getElementById("ytWarnMsg" + channel).textContent =
+    (reason || "YouTube refused playback in this browser (usually its bot-check).") +
+    " Fix: open youtube.com in this browser and sign in, allow third-party cookies, then reload this page. Or:";
+  const link = document.getElementById("ytWarnLink" + channel);
+  if (link && videoId) link.href = "https://www.youtube.com/watch?v=" + videoId;
+}
 
 // ── CONNECTION LIFECYCLE ────────────────────────────────
 document.addEventListener("visibilitychange", () => {
@@ -676,6 +750,7 @@ socket.on("repeatUpdate", ({ channel, repeat }) => {
 socket.on("nowPlaying", ({ channel, type, src, title, playing, transition }) => {
   if (src && playing === true) {
     channelType[channel] = type;
+    hideChannelWarning(channel);                       // new track: reset banner
     document.getElementById("nowTitle" + channel).textContent = title;
     document.getElementById("play" + channel).textContent = "⏸";
     if (type === "file") handleAudioFile(channel, src, !!transition);
@@ -703,7 +778,12 @@ socket.on("playbackState", ({ channel, playing, transition }) => {
     } else if (transition && !playing) {
       fadeYoutubeOut(channel);        // Pause - fade out
     } else {
-      playing ? ytPlayers[channel].playVideo() : ytPlayers[channel].pauseVideo();
+      if (playing) {
+        ytPlayers[channel].playVideo();
+        armPlaybackWatchdog(channel, currentTrackSrc[channel]);  // resume may also be blocked
+      } else {
+        ytPlayers[channel].pauseVideo();
+      }
     }
   }
 });
@@ -763,6 +843,7 @@ function unlockAudio() {
       ytPlayers[item.channel].unMute();
       ytPlayers[item.channel].setVolume(roomVol[item.channel] * localMaster * 100);
       ytPlayers[item.channel].playVideo();
+      armPlaybackWatchdog(item.channel, currentTrackSrc[item.channel]);
     }
   });
   waitingForUnlock = [];
@@ -770,7 +851,7 @@ function unlockAudio() {
 
 // ── ROOM CREATION / ENTRY ───────────────────────────────
 async function createRoom() {
-  // FIXED: name is optional — empty means the server generates a random room
+  // Name is optional — empty means the server generates a random room
   const name = document.getElementById("newRoomName").value.trim();
   const res = await fetch("/api/rooms", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ roomId: name }) });
   if (!res.ok) {
@@ -1013,10 +1094,10 @@ async function fadeYoutubeIn(channel) {
 
   player.playVideo();
   player.setVolume(0);
+  player.unMute();   // unmute at volume 0 so the fade-in is audible as designed
 
   const half = cfTime / 2;
   if (half > 0) await runFade(channel, 0, targetVol, half, v => player.setVolume(v));
-  player.unMute();
   isCrossfading[channel] = false;
   console.log(`✅ YOUTUBE FADE IN COMPLETE on ${channel}`);
 }
@@ -1068,6 +1149,7 @@ function handleYouTube(channel, newSrc, forceTransition = false) {
       player.unMute();
       player.setVolume(targetVol * 100);
       player.playVideo();
+      armPlaybackWatchdog(channel, newSrc);
     } else {
       waitingForUnlock.push({ channel, type: "youtube" });
     }
@@ -1076,10 +1158,24 @@ function handleYouTube(channel, newSrc, forceTransition = false) {
   if (!ytPlayers[channel]) {
     ytPlayers[channel] = new YT.Player("yt" + channel, {
       videoId: newSrc,
-      playerVars: { autoplay: 0, controls: 0, mute: 1 },
+      playerVars: {
+        autoplay: 0,
+        controls: 0,
+        mute: 1,
+        playsinline: 1,
+        origin: window.location.origin
+      },
       events: {
         onReady: e => startImmediate(e.target),
-        onStateChange: e => { if (e.data === 0) socket.emit("trackEnded", channel); }
+        onStateChange: e => {
+          if (e.data === 1) {
+            // Actually PLAYING — clear any warning and disarm the watchdog
+            disarmPlaybackWatchdog(channel);
+            hideChannelWarning(channel);
+          }
+          if (e.data === 0) socket.emit("trackEnded", channel);
+        },
+        onError: e => handleYtError(channel, e.data, newSrc)
       }
     });
   } else {
@@ -1108,11 +1204,12 @@ async function crossfadeYouTube(channel, newSrc, targetVol, cfTime) {
   player.mute();
   player.playVideo();
   player.setVolume(0);
+  player.unMute();   // unmute at volume 0 so the fade-in is audible
 
   if (half > 0) await runFade(channel, 0, tv100, half, v => player.setVolume(v));
   if (transitionGen[channel] !== gen) return;
 
-  player.unMute();
+  armPlaybackWatchdog(channel, newSrc);   // the new track may itself be blocked
   isCrossfading[channel] = false;
   console.log(`✅ YOUTUBE CROSSFADE COMPLETE on ${channel}`);
 }
@@ -1153,6 +1250,8 @@ function stopChannel(channel, forceTransition = false) {
 
 function cleanupChannel(channel) {
   channelType[channel] = null;
+  disarmPlaybackWatchdog(channel);
+  hideChannelWarning(channel);
   document.getElementById("nowTitle" + channel).textContent = "NONE";
   document.getElementById("play" + channel).textContent = "▶";
   currentTrackSrc[channel] = null;
@@ -1184,10 +1283,12 @@ function paint(ch, id) {
 }
 
 // ── TRACK-END POLLING (backup for native 'ended' events) ─
+// NOTE: the YouTube branch is guarded by channelType so a wedged/blocked
+// player sitting in state 0 without ever having played cannot auto-advance.
 setInterval(() => {
   ["A","B"].forEach(ch => {
     if (channelType[ch] === "file" && !audio[ch].paused && audio[ch].ended) socket.emit("trackEnded", ch);
-    else if (ytPlayers[ch]?.getPlayerState?.() === 0) socket.emit("trackEnded", ch);
+    else if (channelType[ch] === "youtube" && currentTrackSrc[ch] && ytPlayers[ch]?.getPlayerState?.() === 0) socket.emit("trackEnded", ch);
   });
 }, 1000);
 </script>
