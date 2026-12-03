@@ -33,6 +33,16 @@ const upload = multer({
   }
 });
 
+const blankChannel = () => ({
+  tracks: [],
+  currentIndex: -1,
+  playing: false,
+  position: 0,
+  updatedAt: Date.now(),
+  volume: 100,
+  repeat: false
+});
+
 const rooms = new Map();
 const roomActivity = new Map();
 
@@ -73,7 +83,7 @@ app.post("/api/upload", (req, res) => {
 
     // Guard: token must belong to an existing room
     if (!token) {
-      if (req.file) fs.unlink(req.file.path, () => {});
+      fs.unlink(req.file.path, () => {});
       return res.status(403).json({ error: "Missing DJ token" });
     }
     let validRoom = false;
@@ -225,7 +235,7 @@ io.on("connection", (socket) => {
     const stillHere = io.sockets.adapter.rooms.get(roomId)?.size ?? 0;
 
     if (stillHere === 0) {
-      const idAtSchedule = roomId;
+      const idAtSchedule = roomId; // capture now; socket's roomId won't change after disconnect
       setTimeout(() => {
         const count = io.sockets.adapter.rooms.get(idAtSchedule)?.size ?? 0;
         if (count === 0 && rooms.get(idAtSchedule)) {
@@ -233,7 +243,7 @@ io.on("connection", (socket) => {
           roomActivity.delete(idAtSchedule);
           console.log(`🗑️ Deleted empty room: ${idAtSchedule}`);
         }
-      }, 10 * 60 * 10 * 1000 / 10); // 10 minutes, expressed carefully to stay exact
+      }, 10 * 60 * 1000); // 10 minutes
     }
   });
 });
