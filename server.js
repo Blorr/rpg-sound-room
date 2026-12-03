@@ -33,6 +33,12 @@ const upload = multer({
   }
 });
 
+// === BUNDLED SFX LIBRARY (public/sfx/) ===
+// Any audio file dropped into public/sfx/ is listed automatically.
+// The folder is scanned on request, so files can be added/removed without restart.
+const SFX_DIR = path.join(__dirname, "public", "sfx");
+const AUDIO_EXT = /\.(mp3|ogg|wav|m4a)$/i;
+
 const blankChannel = () => ({
   tracks: [],
   currentIndex: -1,
@@ -62,12 +68,28 @@ app.post("/api/rooms", (req, res) => {
     djToken,
     channelA: blankChannel(),
     channelB: blankChannel(),
+    sfx: [],
     crossfade: 3
   });
   roomActivity.set(id, Date.now());
 
   console.log(`📦 Created room: ${id}`);
   res.json({ roomId: id, djToken });
+});
+
+// List bundled SFX (files present in public/sfx/)
+app.get("/api/sfx", (req, res) => {
+  try {
+    const files = fs.existsSync(SFX_DIR)
+      ? fs.readdirSync(SFX_DIR).filter(f => AUDIO_EXT.test(f)).sort()
+      : [];
+    res.json(files.map(f => ({
+      title: f.replace(AUDIO_EXT, "").replace(/[-_]+/g, " ").trim() || f,
+      src: "/sfx/" + encodeURIComponent(f)
+    })));
+  } catch (e) {
+    res.json([]);
+  }
 });
 
 // === FILE UPLOAD ENDPOINT (DJ only) ===
@@ -145,6 +167,7 @@ io.on("connection", (socket) => {
     const room = rooms.get(roomId);
     roomActivity.set(roomId, Date.now());
     socket.emit("state", room);
+    socket.emit("sfxListUpdate", { sfx: room.sfx });
 
     ["A", "B"].forEach(chId => {
       const ch = chId === "A" ? room.channelA : room.channelB;
@@ -266,7 +289,28 @@ setInterval(() => {
 }, 60 * 60 * 1000);
 
 function handleAction(action, p, room, roomId) {
-  if (!p || !p.channel) return;
+  if (!p || !p.channel) {
+    // SFX actions have no channel — handle separately below
+    if (action === "sfxFire") {
+      if (typeof p?.src !== "string" || !p.src) return;
+      // Fire-and-forget broadcast: no playback state is stored.
+      io.to(roomId).emit("sfxFire", { src: p.src.slice(0, 2048), title: String(p.title || "SFX").slice(0, 200) });
+      return;
+    }
+    if (action === "sfxAdd") {
+      if (typeof p?.src !== "string" || !p.src) return;
+      room.sfx.push({ src: p.src.slice(0, 2048), title: String(p.title || "SFX").slice(0, 200) });
+      io.to(roomId).emit("sfxListUpdate", { sfx: room.sfx });
+      return;
+    }
+    if (action === "sfxRemove") {
+      if (!Number.isInteger(p?.index) || p.index < 0 || p.index >= room.sfx.length) return;
+      room.sfx.splice(p.index, 1);
+      io.to(roomId).emit("sfxListUpdate", { sfx: room.sfx });
+      return;
+    }
+    return;
+  }
   if (p.channel !== "A" && p.channel !== "B") return;
   const ch = p.channel === "A" ? room.channelA : room.channelB;
 
