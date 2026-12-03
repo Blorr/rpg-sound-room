@@ -33,16 +33,6 @@ const upload = multer({
   }
 });
 
-const blankChannel = () => ({
-  tracks: [],
-  currentIndex: -1,
-  playing: false,
-  position: 0,
-  updatedAt: Date.now(),
-  volume: 100,
-  repeat: false
-});
-
 const rooms = new Map();
 const roomActivity = new Map();
 
@@ -81,12 +71,17 @@ app.post("/api/upload", (req, res) => {
     }
     if (!req.file) return res.status(400).json({ error: "No file received" });
 
+    // Guard: token must belong to an existing room
+    if (!token) {
+      if (req.file) fs.unlink(req.file.path, () => {});
+      return res.status(403).json({ error: "Missing DJ token" });
+    }
     let validRoom = false;
     for (const [, room] of rooms) {
       if (room.djToken === token) { validRoom = true; break; }
     }
-    if (token && !validRoom) {
-      fs.unlinkSync(req.file.path);
+    if (!validRoom) {
+      fs.unlink(req.file.path, () => {});
       return res.status(403).json({ error: "Invalid DJ token" });
     }
 
@@ -165,6 +160,7 @@ io.on("connection", (socket) => {
     const room = rooms.get(roomId);
     if (!room) return console.log("❌ Room not found for DJ action");
     if (token !== room.djToken) return console.log("❌ Invalid DJ token");
+    if (!payload || typeof payload !== "object") return console.log("❌ Malformed DJ payload");
     if (roomId) roomActivity.set(roomId, Date.now());
     handleAction(action, payload, room, roomId);
   });
@@ -172,6 +168,7 @@ io.on("connection", (socket) => {
   socket.on("trackEnded", (channel) => {
     const room = rooms.get(roomId);
     if (!room) return;
+    if (channel !== "A" && channel !== "B") return;
 
     const ch = channel === "A" ? room.channelA : room.channelB;
     const now = Date.now();
@@ -228,14 +225,15 @@ io.on("connection", (socket) => {
     const stillHere = io.sockets.adapter.rooms.get(roomId)?.size ?? 0;
 
     if (stillHere === 0) {
+      const idAtSchedule = roomId;
       setTimeout(() => {
-        const count = io.sockets.adapter.rooms.get(roomId)?.size ?? 0;
-        if (count === 0) {
-          rooms.delete(roomId);
-          roomActivity.delete(roomId);
-          console.log(`🗑️ Deleted empty room: ${roomId}`);
+        const count = io.sockets.adapter.rooms.get(idAtSchedule)?.size ?? 0;
+        if (count === 0 && rooms.get(idAtSchedule)) {
+          rooms.delete(idAtSchedule);
+          roomActivity.delete(idAtSchedule);
+          console.log(`🗑️ Deleted empty room: ${idAtSchedule}`);
         }
-      }, 10 * 60 * 1000);
+      }, 10 * 60 * 10 * 1000 / 10); // 10 minutes, expressed carefully to stay exact
     }
   });
 });
@@ -259,22 +257,25 @@ setInterval(() => {
 
 function handleAction(action, p, room, roomId) {
   if (!p || !p.channel) return;
+  if (p.channel !== "A" && p.channel !== "B") return;
   const ch = p.channel === "A" ? room.channelA : room.channelB;
 
   switch (action) {
     case "queue":
-      ch.tracks.push({ type: p.type, src: p.src, title: p.title });
+      if (typeof p.src !== "string" || !p.src) return;
+      if (p.type !== "youtube" && p.type !== "file") return;
+      ch.tracks.push({ type: p.type, src: p.src.slice(0, 2048), title: String(p.title || "UNNAMED").slice(0, 200) });
       break;
     case "playTrack":
-      if (p.index < 0 || p.index >= ch.tracks.length) return;
+      if (!Number.isInteger(p.index) || p.index < 0 || p.index >= ch.tracks.length) return;
       ch.currentIndex = p.index;
       ch.playing = true;
       ch.position = 0;
       ch.updatedAt = Date.now();
-      io.to(roomId).emit("nowPlaying", { 
-        channel: p.channel, 
-        ...ch.tracks[p.index], 
-        playing: true, 
+      io.to(roomId).emit("nowPlaying", {
+        channel: p.channel,
+        ...ch.tracks[p.index],
+        playing: true,
         volume: ch.volume,
         transition: true
       });
@@ -285,10 +286,10 @@ function handleAction(action, p, room, roomId) {
         ch.playing = true;
         ch.position = 0;
         ch.updatedAt = Date.now();
-        io.to(roomId).emit("nowPlaying", { 
-          channel: p.channel, 
-          ...ch.tracks[ch.currentIndex], 
-          playing: true, 
+        io.to(roomId).emit("nowPlaying", {
+          channel: p.channel,
+          ...ch.tracks[ch.currentIndex],
+          playing: true,
           volume: ch.volume,
           transition: true
         });
@@ -300,10 +301,10 @@ function handleAction(action, p, room, roomId) {
         ch.playing = true;
         ch.position = 0;
         ch.updatedAt = Date.now();
-        io.to(roomId).emit("nowPlaying", { 
-          channel: p.channel, 
-          ...ch.tracks[ch.currentIndex], 
-          playing: true, 
+        io.to(roomId).emit("nowPlaying", {
+          channel: p.channel,
+          ...ch.tracks[ch.currentIndex],
+          playing: true,
           volume: ch.volume,
           transition: true
         });
@@ -314,6 +315,7 @@ function handleAction(action, p, room, roomId) {
       io.to(roomId).emit("repeatUpdate", { channel: p.channel, repeat: ch.repeat });
       break;
     case "removeTrack":
+      if (!Number.isInteger(p.index) || p.index < 0 || p.index >= ch.tracks.length) return;
       ch.tracks.splice(p.index, 1);
       if (ch.currentIndex >= ch.tracks.length) ch.currentIndex = ch.tracks.length - 1;
       if (ch.currentIndex < 0) ch.currentIndex = -1;
@@ -329,10 +331,10 @@ function handleAction(action, p, room, roomId) {
         ch.playing = true;
         ch.position = 0;
         ch.updatedAt = Date.now();
-        io.to(roomId).emit("nowPlaying", { 
-          channel: p.channel, 
-          ...ch.tracks[ch.currentIndex], 
-          playing: true, 
+        io.to(roomId).emit("nowPlaying", {
+          channel: p.channel,
+          ...ch.tracks[ch.currentIndex],
+          playing: true,
           volume: ch.volume,
           transition: true
         });
@@ -340,8 +342,8 @@ function handleAction(action, p, room, roomId) {
       }
       ch.playing = !ch.playing;
       ch.updatedAt = Date.now();
-      io.to(roomId).emit("playbackState", { 
-        channel: p.channel, 
+      io.to(roomId).emit("playbackState", {
+        channel: p.channel,
         playing: ch.playing,
         transition: true
       });
@@ -349,21 +351,23 @@ function handleAction(action, p, room, roomId) {
     case "stop":
       ch.playing = false;
       ch.updatedAt = Date.now();
-      io.to(roomId).emit("nowPlaying", { 
-        channel: p.channel, 
-        src: null, 
-        title: null, 
+      io.to(roomId).emit("nowPlaying", {
+        channel: p.channel,
+        src: null,
+        title: null,
         playing: false,
         transition: true
       });
       break;
     case "volume":
-      ch.volume = Math.max(0, Math.min(100, p.volume));
+      if (!Number.isFinite(+p.volume)) return;
+      ch.volume = Math.max(0, Math.min(100, +p.volume));
       io.to(roomId).emit("volumeChange", { channel: p.channel, volume: ch.volume });
       break;
     case "crossfade":
-      room.crossfade = p.seconds;
-      io.to(roomId).emit("crossfadeUpdate", p.seconds);
+      if (!Number.isFinite(+p.seconds)) return;
+      room.crossfade = Math.max(0, Math.min(10, +p.seconds));
+      io.to(roomId).emit("crossfadeUpdate", room.crossfade);
       break;
   }
 
