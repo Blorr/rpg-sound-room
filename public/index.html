@@ -433,7 +433,7 @@
     font-weight: 700;
   }
 
-  /* ── YOUTUBE BLOCK WARNING BANNER ─────────────────────── */
+  /* ── YOUTUBE BLOCK: PER-CHANNEL BANNER ────────────────── */
   .yt-warning {
     margin: 0.5rem 0;
     padding: 0.6rem 0.8rem;
@@ -445,6 +445,69 @@
     box-shadow: inset 0 3px 8px rgba(66,42,20,.35);
   }
   .yt-warning a { color: var(--gold-bright); margin-left: 0.4rem; }
+
+  /* ── YOUTUBE BLOCK: EXPLANATION PANEL (modal) ─────────── */
+  #blockOverlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(20, 10, 4, 0.85);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 2000;
+    padding: 1rem;
+  }
+  #blockPanel {
+    max-width: 620px;
+    width: 100%;
+    max-height: 90vh;
+    overflow-y: auto;
+    border-radius: 16px;
+    border: 4px solid #33200f;
+    padding: 1.6rem 1.8rem;
+    background-color: #5a3820;
+    background-image:
+      repeating-linear-gradient(88deg,
+        rgba(0,0,0,.10) 0 1px,
+        rgba(255,226,178,.03) 1px 3px,
+        rgba(0,0,0,.065) 3px 6px),
+      linear-gradient(180deg,#7d5231,#5c3a20 56%,#4a2d19);
+    box-shadow:
+      inset 0 0 0 2px rgba(169,116,63,.85),
+      0 20px 50px rgba(0,0,0,.7);
+  }
+  #blockPanel h2 {
+    color: var(--crimson);
+    text-shadow: 0 1px 0 rgba(0,0,0,.8);
+    margin-bottom: 0.6rem;
+  }
+  #blockPanel .bp-reason {
+    font-size: 1.05rem;
+    color: #ffd9cf;
+    background: linear-gradient(180deg,#8b3828,#5c2418);
+    border: 2px solid var(--crimson);
+    border-radius: 9px;
+    padding: 0.7rem 0.9rem;
+    margin-bottom: 1rem;
+  }
+  #blockPanel p { color: rgba(238,213,168,.92); margin: 0.5rem 0; }
+  #blockPanel ol {
+    color: rgba(238,213,168,.92);
+    margin: 0.4rem 0 1rem 1.2rem;
+    line-height: 1.7;
+  }
+  #blockPanel ol a { color: var(--gold-bright); }
+  #blockPanel .bp-note {
+    font-size: 0.9rem;
+    font-style: italic;
+    color: rgba(232,205,158,.7);
+  }
+  #blockPanel .bp-actions {
+    display: flex;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin-top: 1.2rem;
+  }
 
   #audioUnlock {
     position: fixed;
@@ -492,6 +555,35 @@
   <h2>🔊 ENABLE AUDIO</h2>
   <p>Click below to enable sound playback for your session</p>
   <button class="accent" id="enableAudioBtn">ENABLE AUDIO SYSTEM</button>
+</div>
+
+<!-- ── YOUTUBE BLOCK EXPLANATION PANEL ─────────────────── -->
+<div id="blockOverlay" class="hidden">
+  <div id="blockPanel" role="dialog" aria-modal="true" aria-labelledby="bpTitle">
+    <h2 id="bpTitle">⚠️ YOUTUBE BLOCKED THIS TRACK</h2>
+    <div class="bp-reason" id="bpReason"></div>
+    <p>This is not a fault with the sound room — it is YouTube's own security check
+       ("Sign in to confirm you're not a bot"). It appears randomly for some visitors,
+       depending on browser privacy settings, VPN use, or whether YouTube can verify
+       your session inside an embedded player.</p>
+    <p><strong>To restore playback, try these in order:</strong></p>
+    <ol>
+      <li>Open <a href="https://www.youtube.com" target="_blank" rel="noopener">youtube.com</a>
+          in this browser and sign in to a Google/YouTube account (even a throwaway one).</li>
+      <li>Allow third-party / cross-site cookies for this site, or turn off
+          "Enhanced Tracking Protection" / "Prevent cross-site tracking" for youtube.com.</li>
+      <li>If you use a VPN or privacy extensions (ad blockers, script blockers),
+          disable them for this page.</li>
+      <li>Reload this page and press play again.</li>
+    </ol>
+    <p class="bp-note">If none of that works, the DJ can open the track directly on YouTube
+       (button below) as a temporary fallback, or queue a different version of the track.</p>
+    <div class="bp-actions">
+      <button class="accent" id="bpOpenBtn">OPEN TRACK ON YOUTUBE ↗</button>
+      <button id="bpReloadBtn" class="accent">RELOAD PAGE</button>
+      <button id="bpDismissBtn">DISMISS</button>
+    </div>
+  </div>
 </div>
 
 <h1><svg class="d20" viewBox="4 4 100 100" aria-hidden="true" focusable="false">
@@ -638,12 +730,13 @@ let fadeTimers = { A: [], B: [] };
 let pendingRejoin = false;
 let pendingRoom = null;
 let playbackWatchdogs = { A: null, B: null };
+let lastWarnedSrc = { A: null, B: null };   // de-dupe: don't re-open the panel for the same track
 
 // ── YOUTUBE BLOCK DETECTION ─────────────────────────────
 // YouTube's bot-check ("Sign in to confirm you're not a bot") and embed
 // blocks surface as: onError (codes 101/150/100...) OR a player that was
 // told to play but never reaches state 1 and never buffers any data.
-// Both paths now raise a visible banner instead of silent death.
+// Both paths now raise the explanation panel + a per-channel banner.
 
 function armPlaybackWatchdog(channel, videoId) {
   clearTimeout(playbackWatchdogs[channel]);
@@ -671,25 +764,51 @@ function hideChannelWarning(channel) {
 
 function handleYtError(channel, errorCode, videoId) {
   const reasons = {
-    2:   "Invalid video ID",
-    5:   "HTML5 player error",
-    100: "Video removed or private",
-    101: "Owner disabled embedding",
-    150: "Owner disabled embedding"
+    2:   "Invalid video ID — the link in the playlist may be malformed.",
+    5:   "HTML5 player error — YouTube's player failed on this track.",
+    100: "Video removed or set to private — it no longer exists publicly.",
+    101: "The video owner has disabled embedding — it can only be watched on YouTube.",
+    150: "The video owner has disabled embedding — it can only be watched on YouTube."
   };
-  showChannelWarning(channel, videoId, reasons[errorCode] || ("Player error " + errorCode));
+  showChannelWarning(channel, videoId, reasons[errorCode] || ("YouTube reported player error " + errorCode + "."));
 }
 
 function showChannelWarning(channel, videoId, reason) {
+  // De-dupe: don't nag repeatedly about the same blocked track
+  if (lastWarnedSrc[channel] === videoId) return;
+  lastWarnedSrc[channel] = videoId;
+
+  const msg =
+    reason ||
+    "YouTube refused playback in this browser (usually its bot-check).";
   const el = document.getElementById("ytWarn" + channel);
-  if (!el) return;
-  el.classList.remove("hidden");
-  document.getElementById("ytWarnMsg" + channel).textContent =
-    (reason || "YouTube refused playback in this browser (usually its bot-check).") +
-    " Fix: open youtube.com in this browser and sign in, allow third-party cookies, then reload this page. Or:";
-  const link = document.getElementById("ytWarnLink" + channel);
-  if (link && videoId) link.href = "https://www.youtube.com/watch?v=" + videoId;
+  if (el) {
+    el.classList.remove("hidden");
+    document.getElementById("ytWarnMsg" + channel).textContent = "⚠️ " + msg + " Click for details.";
+  }
+  showBlockPanel(msg, videoId);
 }
+
+// ── BLOCK EXPLANATION PANEL ─────────────────────────────
+function showBlockPanel(reason, videoId) {
+  const overlay = document.getElementById("blockOverlay");
+  document.getElementById("bpReason").textContent = reason;
+  const openBtn = document.getElementById("bpOpenBtn");
+  openBtn.style.display = videoId ? "" : "none";
+  if (videoId) openBtn.onclick = () => window.open("https://www.youtube.com/watch?v=" + videoId, "_blank", "noopener");
+  overlay.classList.remove("hidden");
+}
+
+function hideBlockPanel() {
+  document.getElementById("blockOverlay").classList.add("hidden");
+}
+
+document.getElementById("bpDismissBtn").addEventListener("click", hideBlockPanel);
+document.getElementById("bpReloadBtn").addEventListener("click", () => location.reload());
+// Clicking the dark backdrop also dismisses
+document.getElementById("blockOverlay").addEventListener("click", (e) => {
+  if (e.target.id === "blockOverlay") hideBlockPanel();
+});
 
 // ── CONNECTION LIFECYCLE ────────────────────────────────
 document.addEventListener("visibilitychange", () => {
@@ -1172,6 +1291,7 @@ function handleYouTube(channel, newSrc, forceTransition = false) {
             // Actually PLAYING — clear any warning and disarm the watchdog
             disarmPlaybackWatchdog(channel);
             hideChannelWarning(channel);
+            lastWarnedSrc[channel] = null;
           }
           if (e.data === 0) socket.emit("trackEnded", channel);
         },
@@ -1252,6 +1372,7 @@ function cleanupChannel(channel) {
   channelType[channel] = null;
   disarmPlaybackWatchdog(channel);
   hideChannelWarning(channel);
+  lastWarnedSrc[channel] = null;
   document.getElementById("nowTitle" + channel).textContent = "NONE";
   document.getElementById("play" + channel).textContent = "▶";
   currentTrackSrc[channel] = null;
@@ -1294,3 +1415,4 @@ setInterval(() => {
 </script>
 </body>
 </html>
+
